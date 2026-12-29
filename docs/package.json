@@ -1,0 +1,14 @@
+{
+  "name": "goodjob-docs",
+  "version": "1.0.0",
+  "description": "GoodJob 自动化求职投递管理系统文档",
+  "type": "module",
+  "scripts": {
+    "docs:dev": "vitepress dev",
+    "docs:build": "vitepress build",
+    "docs:preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}

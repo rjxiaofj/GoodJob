@@ -1,0 +1,779 @@
+"use client"
+// rjxiaofj · GoodJob · https://github.com/rjxiaofj/GoodJob
+
+import Chart from "chart.js/auto"
+
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Select } from "@/components/ui/select"
+import { Label } from "@/components/ui/label"
+import PageHeader from "@/app/components/PageHeader"
+import { ZhilianIcon } from "@/app/components/BrandIcons"
+import { BiRefresh, BiDownload, BiBarChart, BiLineChart, BiPieChart, BiBriefcase } from "react-icons/bi"
+import { parseSalary } from "@/lib/salary"
+
+// 智联招聘投递分析页：KPI、筛选、统计图表与岗位数据列表
+
+type NameValue = { name: string; value: number }
+type BucketValue = { bucket: string; value: number }
+
+type StatsResponse = {
+  kpi: {
+    total: number
+    delivered: number
+    pending: number
+    filtered: number
+    failed: number
+    avgMonthlyK?: number | null
+  }
+  charts: {
+    byStatus: NameValue[]
+    byCity: NameValue[]
+    byCompany: NameValue[]
+    byExperience: NameValue[]
+    byDegree: NameValue[]
+    salaryBuckets: BucketValue[]
+    dailyTrend?: NameValue[]
+  }
+}
+
+type ZhilianJob = {
+  jobId: string
+  companyName?: string
+  jobTitle?: string
+  salary?: string
+  location?: string
+  experience?: string
+  degree?: string
+  deliveryStatus?: string
+  jobLink?: string
+  createTime?: string
+}
+
+type PagedResult = {
+  items: ZhilianJob[]
+  total: number
+  page: number
+  size: number
+}
+
+import { API_BASE } from "@/lib/api"
+
+// 多彩高区分度分类调色板（10 色）
+const CATEGORY_COLORS = [
+  "#2563EB",
+  "#10B981",
+  "#F59E0B",
+  "#8B5CF6",
+  "#EC4899",
+  "#0EA5E9",
+  "#F97316",
+  "#14B8A6",
+  "#6366F1",
+  "#EF4444",
+]
+
+// 投递状态语义色映射：已投递绿、未投递蓝、已过滤琥珀、投递失败红
+const STATUS_COLOR_MAP: Record<string, string> = {
+  "已投递": "#10B981",
+  "未投递": "#3B82F6",
+  "已过滤": "#F59E0B",
+  "投递失败": "#EF4444",
+}
+
+// 按状态名称取语义色，未知状态从多彩调色板依次取色
+function getStatusColors(names: string[]): string[] {
+  return names.map((name, idx) => STATUS_COLOR_MAP[name] ?? CATEGORY_COLORS[idx % CATEGORY_COLORS.length])
+}
+
+// 不同图表维度使用差异化主题色数组
+const CITY_COLORS = ["#2563EB", "#3B82F6", "#0EA5E9", "#6366F1", "#8B5CF6", "#14B8A6", "#10B981", "#F59E0B", "#F97316", "#EC4899"]
+const COMPANY_COLORS = ["#8B5CF6", "#6366F1", "#2563EB", "#0EA5E9", "#14B8A6", "#10B981", "#F59E0B", "#F97316", "#EC4899", "#EF4444"]
+const EXPERIENCE_COLORS = ["#10B981", "#14B8A6", "#0EA5E9", "#3B82F6", "#6366F1", "#8B5CF6", "#EC4899", "#F97316", "#F59E0B", "#EF4444"]
+const DEGREE_COLORS = ["#F59E0B", "#F97316", "#EC4899", "#8B5CF6", "#6366F1", "#2563EB", "#0EA5E9", "#14B8A6", "#10B981", "#EF4444"]
+
+function ChartCanvas({
+  type,
+  labels,
+  data,
+  title,
+  color = "#2563EB",
+  colors,
+}: {
+  type: "pie" | "bar" | "line"
+  labels: string[]
+  data: number[]
+  title?: string
+  color?: string
+  colors?: string[]
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const chartRef = useRef<any | null>(null)
+  const isEmpty = !labels || labels.length === 0 || !data || data.length === 0 || data.every((v) => !v)
+
+  useEffect(() => {
+    if (isEmpty) return
+    const ctx = canvasRef.current?.getContext("2d")
+    if (!ctx) return
+    if (chartRef.current) {
+      chartRef.current.destroy()
+      chartRef.current = null
+    }
+
+    const pieColorsBase = CATEGORY_COLORS
+    const backgroundColor = (() => {
+      if (type === "pie") {
+        const arr = (colors && colors.length ? colors : pieColorsBase).slice(0, labels.length)
+        return arr
+      }
+      if (type === "bar" && colors && colors.length) {
+        return colors.slice(0, data.length)
+      }
+      return color
+    })()
+    const borderColor = (() => {
+      if (type === "pie") return undefined
+      if (type === "bar" && colors && colors.length) return colors.slice(0, data.length)
+      return color
+    })()
+    const dataset: any = {
+      label: title || "",
+      data,
+      backgroundColor,
+      borderColor,
+      borderRadius: type === "bar" ? 6 : undefined,
+      borderWidth: type === "line" ? 2 : undefined,
+      tension: type === "line" ? 0.3 : undefined,
+    }
+    if (type === "line") {
+      dataset.fill = false
+      dataset.pointBackgroundColor = color
+      dataset.pointBorderColor = color
+      dataset.pointRadius = 3
+    }
+
+    const isDark = typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+    const textColor = isDark ? "#a1a1aa" : "#52525b"
+    const gridColor = isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)"
+
+    try {
+      chartRef.current = new Chart(ctx, {
+        type,
+        data: { labels, datasets: [dataset] },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          color: textColor,
+          plugins: {
+            legend: { display: type === "pie", labels: { color: textColor } },
+            title: { display: !!title, text: title, color: textColor },
+          },
+          scales: type !== "pie"
+            ? {
+                x: { ticks: { autoSkip: true, color: textColor }, grid: { color: gridColor }, border: { color: gridColor } },
+                y: { beginAtZero: true, ticks: { color: textColor }, grid: { color: gridColor }, border: { color: gridColor } },
+              }
+            : undefined,
+        },
+      })
+    } catch (error) {
+      console.error("Failed to create chart:", error)
+    }
+
+    return () => {
+      if (chartRef.current) {
+        chartRef.current.destroy()
+        chartRef.current = null
+      }
+    }
+  }, [type, labels, data, title, color, colors, isEmpty])
+
+  if (isEmpty) {
+    return (
+      <div className="flex h-64 w-full items-center justify-center rounded-lg border border-dashed border-border text-sm text-muted-foreground">
+        暂无统计数据
+      </div>
+    )
+  }
+
+  // 外层固定尺寸容器，防止 Chart.js 响应式重算撑宽父级
+  return (
+    <div className="relative h-64 w-full min-w-0">
+      <canvas ref={canvasRef} className="h-full w-full" />
+    </div>
+  )
+}
+
+function formatDateOnly(s?: string) {
+  if (!s) return ""
+  try {
+    const d = new Date(s)
+    if (isNaN(d.getTime())) return s
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  } catch (e) {
+    return s
+  }
+}
+
+function badgeClass(type: "status" | "delivery", text?: string) {
+  const base = "px-2 py-0.5 rounded-md text-xs font-medium whitespace-nowrap"
+  if (type === "delivery") {
+    // 投递状态语义色：已投递绿、未投递蓝、已过滤琥珀、失败红
+    if (!text) return `${base} bg-muted text-muted-foreground`
+    if (text.includes("已投递")) return `${base} bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400`
+    if (text.includes("未投递")) return `${base} bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400`
+    if (text.includes("已过滤")) return `${base} bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400`
+    if (text.includes("失败")) return `${base} bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400`
+    return `${base} bg-muted text-muted-foreground`
+  }
+  return base
+}
+
+export default function AnalysisContent({ showHeader = false }: { showHeader?: boolean }) {
+  const [stats, setStats] = useState<StatsResponse | null>(null)
+  const [loadingStats, setLoadingStats] = useState(true)
+
+  const [items, setItems] = useState<ZhilianJob[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [size, setSize] = useState(20)
+  const [inputPage, setInputPage] = useState<number | string>(1)
+  const [inputSize, setInputSize] = useState<number | string>(20)
+
+  const [statuses, setStatuses] = useState<string[]>([])
+  const [location, setLocation] = useState<string>("")
+  const [experience, setExperience] = useState<string>("")
+  const [degree, setDegree] = useState<string>("")
+  const [minK, setMinK] = useState<number | string>("")
+  const [maxK, setMaxK] = useState<number | string>("")
+  const [keyword, setKeyword] = useState<string>("")
+  const [startTime, setStartTime] = useState<string>("")
+  const [endTime, setEndTime] = useState<string>("")
+
+  const [exporting, setExporting] = useState(false)
+  const [reloading, setReloading] = useState(false)
+  const [computedSalaryBuckets, setComputedSalaryBuckets] = useState<BucketValue[]>([])
+
+  const statusOptions = ["未投递", "已投递", "已过滤", "投递失败"]
+
+  const loadList = async (toPage = page, toSize = size) => {
+    try {
+      const params = new URLSearchParams()
+      if (statuses.length) params.set("statuses", statuses.join(","))
+      if (location) params.set("location", location)
+      if (experience) params.set("experience", experience)
+      if (degree) params.set("degree", degree)
+      if (minK) params.set("minK", String(Number(minK)))
+      if (maxK) params.set("maxK", String(Number(maxK)))
+      if (keyword) params.set("keyword", keyword)
+      if (startTime) params.set("startTime", startTime)
+      if (endTime) params.set("endTime", endTime)
+      params.set("page", String(toPage))
+      params.set("size", String(toSize))
+      const res = await fetch(`${API_BASE}/api/zhilian/list?${params.toString()}`)
+      const data: PagedResult = await res.json()
+      setItems(data.items || [])
+      setTotal(data.total || 0)
+      setPage(data.page || toPage)
+      setSize(data.size || toSize)
+    } catch (e) {
+      console.error("fetch zhilian list failed", e)
+    }
+  }
+
+  const loadStats = async () => {
+    try {
+      setLoadingStats(true)
+      const params = new URLSearchParams()
+      if (statuses.length) params.set("statuses", statuses.join(","))
+      if (location) params.set("location", location)
+      if (experience) params.set("experience", experience)
+      if (degree) params.set("degree", degree)
+      if (minK) params.set("minK", String(Number(minK)))
+      if (maxK) params.set("maxK", String(Number(maxK)))
+      if (keyword) params.set("keyword", keyword)
+      if (startTime) params.set("startTime", startTime)
+      if (endTime) params.set("endTime", endTime)
+      const res = await fetch(`${API_BASE}/api/zhilian/stats?${params.toString()}`)
+      const data: StatsResponse = await res.json()
+      setStats(data)
+    } catch (e) {
+      console.error("fetch zhilian stats failed", e)
+    } finally {
+      setLoadingStats(false)
+    }
+  }
+
+  useEffect(() => {
+    loadList(1, size)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    loadStats()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statuses.join(","), location, experience, degree, minK, maxK, keyword, startTime, endTime])
+
+  const exportCSV = async () => {
+    try {
+      setExporting(true)
+      const baseParams = new URLSearchParams()
+      if (statuses.length) baseParams.set("statuses", statuses.join(","))
+      if (location) baseParams.set("location", location)
+      if (experience) baseParams.set("experience", experience)
+      if (degree) baseParams.set("degree", degree)
+      if (minK) baseParams.set("minK", String(Number(minK)))
+      if (maxK) baseParams.set("maxK", String(Number(maxK)))
+      if (keyword) baseParams.set("keyword", keyword)
+      if (startTime) baseParams.set("startTime", startTime)
+      if (endTime) baseParams.set("endTime", endTime)
+
+      const pageSize = 1000
+      let currentPage = 1
+      let all: ZhilianJob[] = []
+      let totalCount = 0
+
+      while (true) {
+        const params = new URLSearchParams(baseParams)
+        params.set("page", String(currentPage))
+        params.set("size", String(pageSize))
+        const res = await fetch(`${API_BASE}/api/zhilian/list?${params.toString()}`)
+        const data: PagedResult = await res.json()
+        const chunk = data.items || []
+        if (currentPage === 1) totalCount = data.total || chunk.length
+        all = all.concat(chunk)
+        if (all.length >= totalCount || chunk.length === 0) break
+        currentPage += 1
+      }
+
+      const header = [
+        "公司名称",
+        "岗位名称",
+        "薪资",
+        "工作地点",
+        "经验",
+        "学历",
+        "投递状态",
+        "链接",
+        "创建时间",
+      ]
+      const rows = all.map((it) => [
+        it.companyName || "",
+        it.jobTitle || "",
+        it.salary || "",
+        it.location || "",
+        it.experience || "",
+        it.degree || "",
+        it.deliveryStatus || "",
+        it.jobLink || "",
+        formatDateOnly(it.createTime),
+      ])
+
+      const csv = [header.join(","), ...rows.map((r) => r.map((v) => String(v).replace(/"/g, '""')).join(","))].join("\n")
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `zhilian_jobs_${Date.now()}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      console.error("export csv failed", e)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const refreshComputedSalaryBuckets = async () => {
+    try {
+      const baseParams = new URLSearchParams()
+      if (statuses.length) baseParams.set("statuses", statuses.join(","))
+      if (location) baseParams.set("location", location)
+      if (experience) baseParams.set("experience", experience)
+      if (degree) baseParams.set("degree", degree)
+      if (minK) baseParams.set("minK", String(Number(minK)))
+      if (maxK) baseParams.set("maxK", String(Number(maxK)))
+      if (keyword) baseParams.set("keyword", keyword)
+      if (startTime) baseParams.set("startTime", startTime)
+      if (endTime) baseParams.set("endTime", endTime)
+
+      const pageSize = 1000
+      let currentPage = 1
+      let totalCount = 0
+      const ks: number[] = []
+
+      while (true) {
+        const params = new URLSearchParams(baseParams)
+        params.set("page", String(currentPage))
+        params.set("size", String(pageSize))
+        const res = await fetch(`${API_BASE}/api/zhilian/list?${params.toString()}`)
+        const data: PagedResult = await res.json()
+        const chunk = data.items || []
+        if (currentPage === 1) totalCount = data.total || chunk.length
+        for (const it of chunk) {
+          const info = parseSalary(it.salary)
+          if (info && !isNaN(info.medianK)) ks.push(info.medianK)
+        }
+        if (currentPage * pageSize >= totalCount || chunk.length === 0) break
+        currentPage += 1
+      }
+
+      if (!ks.length) { setComputedSalaryBuckets([]); return }
+
+      const buckets: { key: string; min: number; max: number | null }[] = [
+        { key: "0-10K", min: 0, max: 10 },
+        { key: "10-15K", min: 10, max: 15 },
+        { key: "15-20K", min: 15, max: 20 },
+        { key: "20-25K", min: 20, max: 25 },
+        { key: ">=25K", min: 25, max: null },
+      ]
+      const counts = buckets.map((b) => ks.filter((k) => (b.max == null ? k >= b.min : k >= b.min && k < b.max)).length)
+      setComputedSalaryBuckets(buckets.map((b, i) => ({ bucket: b.key, value: counts[i] })))
+    } catch (e) {
+      console.error("compute salary buckets failed", e)
+      setComputedSalaryBuckets([])
+    }
+  }
+
+  useEffect(() => {
+    const apiBuckets = stats?.charts?.salaryBuckets || []
+    const sum = apiBuckets.reduce((a, b) => a + (b?.value || 0), 0)
+    if (apiBuckets.length === 0 || sum === 0) {
+      refreshComputedSalaryBuckets()
+    } else {
+      setComputedSalaryBuckets([])
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stats, statuses.join(","), location, experience, degree, minK, maxK, keyword, startTime, endTime])
+
+  const kpiCards = useMemo(() => {
+    const k = stats?.kpi
+    const avgMonthlyKFromItems = (() => {
+      if (!items?.length) return undefined
+      const ks: number[] = []
+      for (const it of items) {
+        const info = parseSalary(it.salary)
+        if (info && !isNaN(info.medianK)) ks.push(info.medianK)
+      }
+      if (!ks.length) return undefined
+      const sum = ks.reduce((a, b) => a + b, 0)
+      return Math.round((sum / ks.length) * 10) / 10
+    })()
+    return [
+      { title: "总岗位数", value: k?.total ?? 0 },
+      { title: "已投递", value: k?.delivered ?? 0 },
+      { title: "未投递", value: k?.pending ?? 0 },
+      { title: "平均月薪(K)", value: (k?.avgMonthlyK ?? avgMonthlyKFromItems ?? 0) },
+    ]
+  }, [stats, items])
+
+  const fallbackSalaryBuckets = useMemo(() => {
+    const ks: number[] = []
+    for (const it of items) {
+      const info = parseSalary(it.salary)
+      if (info && !isNaN(info.medianK)) ks.push(info.medianK)
+    }
+    if (!ks.length) return [] as BucketValue[]
+    const buckets: { key: string; min: number; max: number | null }[] = [
+      { key: "0-10K", min: 0, max: 10 },
+      { key: "10-15K", min: 10, max: 15 },
+      { key: "15-20K", min: 15, max: 20 },
+      { key: "20-25K", min: 20, max: 25 },
+      { key: ">=25K", min: 25, max: null },
+    ]
+    const counts = buckets.map((b) => ks.filter((k) => (b.max == null ? k >= b.min : k >= b.min && k < b.max)).length)
+    return buckets.map((b, i) => ({ bucket: b.key, value: counts[i] }))
+  }, [items])
+
+  return (
+    <div className="w-full min-w-0 space-y-5">
+      {showHeader && (
+        <PageHeader title="智联 投递分析" icon={<ZhilianIcon />} brand="zhilian" />
+      )}
+
+      {/* KPI 卡片：响应式网格，紧凑展示 */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        {kpiCards.map((c, idx) => (
+          <Card key={idx} className="min-w-0 border">
+            <CardContent className="p-4">
+              <p className="truncate text-xs font-medium text-muted-foreground">{c.title}</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">{c.value}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* 操作栏：顶部标题+状态组，中部筛选项网格，底部操作按钮条 */}
+      <Card className="min-w-0 overflow-hidden">
+        <CardHeader className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">筛选与操作</CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              {statusOptions.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setStatuses((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))}
+                  className={`rounded-md border px-2.5 py-1.5 text-sm transition-colors ${statuses.includes(s) ? "border-primary/30 bg-accent font-medium text-foreground" : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"}`}
+                >
+                  {s}
+                </button>
+              ))}
+              <button className="rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" onClick={() => setStatuses([])}>重置</button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <div className="min-w-0">
+              <Label>地区</Label>
+              <Input placeholder="如：北京" value={location} onChange={(e) => setLocation(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>经验</Label>
+              <Input placeholder="如：3-5年" value={experience} onChange={(e) => setExperience(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>学历</Label>
+              <Input placeholder="如：本科" value={degree} onChange={(e) => setDegree(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>最低月薪(K)</Label>
+              <Input type="number" placeholder="如：10" value={minK} onChange={(e) => setMinK(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>最高月薪(K)</Label>
+              <Input type="number" placeholder="如：30" value={maxK} onChange={(e) => setMaxK(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>关键词</Label>
+              <Input placeholder="公司或岗位关键词" value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+            </div>
+            <div className="min-w-0">
+              <Label>投递开始日期</Label>
+              <Input
+                type="date"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault()
+                    loadList(1, size)
+                    loadStats()
+                  }
+                }}
+              />
+            </div>
+            <div className="min-w-0">
+              <Label>投递结束日期</Label>
+              <Input
+                type="date"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault()
+                    loadList(1, size)
+                    loadStats()
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <Button
+              variant="default"
+              onClick={async () => { await loadList(1, size); await loadStats() }}
+              disabled={loadingStats}
+            >
+              <BiBarChart className="mr-2" /> 应用筛选
+            </Button>
+            <Button variant="outline" onClick={exportCSV} disabled={exporting}>
+              <BiDownload className="mr-2" /> 导出CSV
+            </Button>
+            <Button
+              variant="outline"
+              onClick={async () => {
+                try {
+                  setReloading(true)
+                  await loadList(page, size)
+                  await loadStats()
+                } finally {
+                  setReloading(false)
+                }
+              }}
+              disabled={reloading || loadingStats}
+            >
+              <BiRefresh className="mr-2" /> {reloading ? "刷新中..." : "刷新数据"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 图表区：卡片限制宽度并裁剪溢出，canvas 包裹在固定高度容器内 */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiBarChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 投递状态分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="pie" labels={stats.charts.byStatus.map((x) => x.name)} data={stats.charts.byStatus.map((x) => x.value)} colors={getStatusColors(stats.charts.byStatus.map((x) => x.name))} />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiBarChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 城市TOP10</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="bar" labels={stats.charts.byCity.map((x) => x.name)} data={stats.charts.byCity.map((x) => x.value)} colors={CITY_COLORS} />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiBarChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 公司岗位数TOP10</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="bar" labels={stats.charts.byCompany.map((x) => x.name)} data={stats.charts.byCompany.map((x) => x.value)} colors={COMPANY_COLORS} />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiBarChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 经验分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="bar" labels={stats.charts.byExperience.map((x) => x.name)} data={stats.charts.byExperience.map((x) => x.value)} colors={EXPERIENCE_COLORS} />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiBarChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 学历分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="bar" labels={stats.charts.byDegree.map((x) => x.name)} data={stats.charts.byDegree.map((x) => x.value)} colors={DEGREE_COLORS} />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><BiLineChart className="h-4 w-4 shrink-0 text-muted-foreground" /> 薪资区间分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {stats ? (
+              <ChartCanvas type="line" labels={(computedSalaryBuckets.length ? computedSalaryBuckets : stats.charts.salaryBuckets).map((x) => (x as any).bucket)} data={(computedSalaryBuckets.length ? computedSalaryBuckets : stats.charts.salaryBuckets).map((x) => x.value)} color="#0EA5E9" />
+            ) : (
+              <div className="h-64 flex items-center justify-center border-2 border-dashed rounded-lg text-muted-foreground">加载中...</div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 列表区 */}
+      <Card className="min-w-0 overflow-hidden">
+        <CardHeader>
+          <CardTitle className="text-base">岗位列表</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {/* 仅表格容器内部横向滚动，避免撑破整页 */}
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[960px] text-sm">
+              <thead>
+                <tr className="bg-muted">
+                  <th className="py-2 px-3 text-left">公司</th>
+                  <th className="py-2 px-3 text-left">岗位</th>
+                  <th className="py-2 px-3 text-left">薪资</th>
+                  <th className="py-2 px-3 text-left">地点</th>
+                  <th className="py-2 px-3 text-left">经验</th>
+                  <th className="py-2 px-3 text-left">学历</th>
+                  <th className="py-2 px-3 text-left">投递状态</th>
+                  <th className="py-2 px-3 text-left">链接</th>
+                  <th className="py-2 px-3 text-left">创建时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((it, idx) => (
+                  <tr key={`${it.jobId}-${idx}`} className="border-t">
+                    <td className="py-2 px-3 whitespace-nowrap">{it.companyName || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.jobTitle || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.salary || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.location || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.experience || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.degree || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span className={badgeClass("delivery", it.deliveryStatus)}>{it.deliveryStatus || ""}</span>
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      {it.jobLink ? (
+                        <a href={it.jobLink} target="_blank" rel="noreferrer" className="text-primary hover:underline">打开</a>
+                      ) : (
+                        <span className="text-muted-foreground">-</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">{formatDateOnly(it.createTime)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 分页 */}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Label className="text-sm">页码</Label>
+            <Input
+              className="w-20"
+              value={inputPage}
+              onChange={(e) => setInputPage(e.target.value)}
+              onBlur={() => {
+                const p = Number(inputPage)
+                const s = Number(size)
+                if (!isNaN(p) && p > 0) loadList(p, s)
+              }}
+            />
+            <Label className="text-sm">每页条数</Label>
+            <Input
+              className="w-24"
+              value={inputSize}
+              onChange={(e) => setInputSize(e.target.value)}
+              onBlur={() => {
+                const p = Number(page)
+                const s = Number(inputSize)
+                if (!isNaN(s) && s > 0) loadList(p, s)
+              }}
+            />
+            <Button variant="outline" onClick={() => loadList(Number(page), Number(size))}>
+              跳转
+            </Button>
+            <div className="text-sm text-muted-foreground">共 {total} 条</div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

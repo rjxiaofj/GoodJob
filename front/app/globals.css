@@ -1,0 +1,116 @@
+/* rjxiaofj · GoodJob · https://github.com/rjxiaofj/GoodJob */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* 中性色主题：白/浅灰底 + 炭黑文字，单一石墨主色 */
+    --background: 240 5% 98%;
+    --foreground: 240 10% 4%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 4%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 4%;
+    --primary: 240 6% 10%;
+    --primary-foreground: 0 0% 98%;
+    --secondary: 240 5% 96%;
+    --secondary-foreground: 240 6% 10%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 4% 46%;
+    --accent: 240 5% 96%;
+    --accent-foreground: 240 6% 10%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 6% 90%;
+    --input: 240 6% 88%;
+    --ring: 240 5% 65%;
+    --radius: 0.5rem;
+
+    /* Solid Next.js 模板颜色变量（保留兼容） */
+    --color-stroke: #e4e4e7;
+    --color-strokedark: #27272a;
+    --color-hoverdark: #27272a;
+    --color-titlebg: #f4f4f5;
+    --color-titlebg2: #f4f4f5;
+    --color-titlebgdark: #27272a;
+    --color-btndark: #18181b;
+    --color-white: #ffffff;
+    --color-black: #18181b;
+    --color-blackho: #27272a;
+    --color-blacksection: #09090b;
+    --color-primary: #18181b;
+    --color-primaryho: #27272a;
+    --color-meta: #52525b;
+    --color-waterloo: #71717a;
+    --color-manatee: #a1a1aa;
+    --color-alabaster: #fafafa;
+    --color-zumthor: #f4f4f5;
+    --color-socialicon: #d4d4d8;
+  }
+
+  .dark {
+    --background: 240 10% 4%;
+    --foreground: 0 0% 98%;
+    --card: 240 6% 7%;
+    --card-foreground: 0 0% 98%;
+    --popover: 240 6% 8%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 0 0% 98%;
+    --primary-foreground: 240 6% 10%;
+    --secondary: 240 4% 14%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 4% 14%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 240 4% 14%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 0 63% 45%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 4% 16%;
+    --input: 240 4% 18%;
+    --ring: 240 5% 45%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+}
+
+/* Solid Next.js 模板工具类 */
+@layer utilities {
+  .dropdown-panel {
+    @apply fixed z-[99999] max-h-60 overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground shadow-md;
+  }
+
+  /* 自定义 Select 下拉箭头：用独立 CSS 类避免 Tailwind 任意值里的空格把整个 bg-url 丢弃 */
+  .select-chevron {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 16px 16px;
+  }
+
+  /* 强制覆盖 input 自动填充样式 */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active {
+    -webkit-box-shadow: 0 0 0 1000px hsl(var(--background)) inset !important;
+    -webkit-text-fill-color: hsl(var(--foreground)) !important;
+    transition: background-color 5000s ease-in-out 0s;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

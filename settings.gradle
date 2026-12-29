@@ -1,0 +1,3 @@
+// rjxiaofj · GoodJob · https://github.com/rjxiaofj/GoodJob
+// Project identity: keep the Gradle name aligned with the repository name.
+rootProject.name = 'GoodJob'

@@ -1,0 +1,40 @@
+# rjxiaofj · GoodJob · https://github.com/rjxiaofj/GoodJob
+# ---- 构建产物 ----
+build/
+.gradle/
+target/
+bin/*.log
+*.log
+
+# ---- 前端 ----
+front/node_modules/
+front/.next/
+front/out/
+front/.turbopack/
+front/tsconfig.tsbuildinfo
+front/next-env.d.ts
+src/main/resources/dist/
+
+# ---- 本地运行数据（含登录态、简历、配置，禁止上传） ----
+db/*.db
+db/*.db-*
+db/*.db-journal
+db/*.db-wal
+db/*.db-shm
+browser-data/
+data/
+.env
+.env.*
+
+# ---- IDE / 系统 ----
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+nul
+
+# ---- 依赖缓存 ----
+node_modules/
+__pycache__/
+*.pyc
