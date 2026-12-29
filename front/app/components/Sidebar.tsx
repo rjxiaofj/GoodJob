@@ -160,7 +160,7 @@ export default function Sidebar() {
         <img
           src="/logo.png"
           alt="GoodJob"
-          className="h-10 w-10 shrink-0 rounded-xl border border-border bg-white object-contain p-1 shadow-sm dark:invert"
+          className="h-10 w-10 shrink-0 rounded-xl border border-border bg-white object-contain shadow-sm dark:invert"
         />
         <h1 className="truncate text-sm font-semibold leading-5 tracking-tight text-foreground">
           GoodJob
