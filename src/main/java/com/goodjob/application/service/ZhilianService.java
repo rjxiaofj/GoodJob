@@ -2,6 +2,7 @@
 package com.goodjob.application.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.goodjob.application.entity.ZhilianConfigEntity;
 import com.goodjob.application.entity.ZhilianOptionEntity;
 import com.goodjob.application.entity.ZhilianJobDataEntity;
@@ -9,26 +10,99 @@ import com.goodjob.application.mapper.ZhilianConfigMapper;
 import com.goodjob.application.mapper.ZhilianOptionMapper;
 import com.goodjob.application.mapper.ZhilianJobDataMapper;
 import com.goodjob.worker.zhilian.ZhilianConfig;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.stream.Collectors;
-import jakarta.annotation.PostConstruct;
-import javax.sql.DataSource;
-import java.sql.Connection;
-import java.sql.Statement;
-import java.util.*;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class ZhilianService {
+
+    /** 内置智联主要城市编码表（与 zhilian_option 中的真实城市编码一致） */
+    public static final Map<String, String> BUILTIN_CITY_CODES;
+    static {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("全国", "0");
+        m.put("不限", "0");
+        m.put("北京", "530");
+        m.put("上海", "538");
+        m.put("天津", "531");
+        m.put("重庆", "551");
+        m.put("广州", "763");
+        m.put("深圳", "765");
+        m.put("佛山", "768");
+        m.put("东莞", "779");
+        m.put("武汉", "736");
+        m.put("西安", "854");
+        m.put("成都", "801");
+        m.put("大连", "600");
+        m.put("长春", "613");
+        m.put("沈阳", "599");
+        m.put("南京", "635");
+        m.put("苏州", "639");
+        m.put("无锡", "636");
+        m.put("常州", "638");
+        m.put("徐州", "637");
+        m.put("杭州", "653");
+        m.put("宁波", "654");
+        m.put("温州", "655");
+        m.put("合肥", "664");
+        m.put("福州", "681");
+        m.put("厦门", "682");
+        m.put("济南", "702");
+        m.put("青岛", "703");
+        m.put("郑州", "719");
+        m.put("洛阳", "721");
+        m.put("长沙", "749");
+        m.put("哈尔滨", "622");
+        m.put("石家庄", "565");
+        m.put("太原", "576");
+        m.put("昆明", "831");
+        m.put("南昌", "691");
+        m.put("贵阳", "822");
+        m.put("兰州", "864");
+        m.put("乌鲁木齐", "890");
+        m.put("南宁", "785");
+        m.put("呼和浩特", "587");
+        m.put("香港", "561");
+        BUILTIN_CITY_CODES = Collections.unmodifiableMap(m);
+    }
+
+    public static String normalizeCityName(String city) {
+        if (city == null) return "";
+        String s = city.trim();
+        if (s.length() > 1 && s.endsWith("市")) {
+            s = s.substring(0, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    public static String getBuiltinCityCode(String city) {
+        String normalized = normalizeCityName(city);
+        if (normalized.isEmpty()) return null;
+        return BUILTIN_CITY_CODES.get(normalized);
+    }
+
     private final ZhilianConfigMapper zhilianConfigMapper;
     private final ZhilianOptionMapper zhilianOptionMapper;
     private final ZhilianJobDataMapper zhilianJobDataMapper;
@@ -37,6 +111,7 @@ public class ZhilianService {
     /** 获取第一条配置（通常只有一条） */
     public ZhilianConfigEntity getFirstConfig() {
         QueryWrapper<ZhilianConfigEntity> wrapper = new QueryWrapper<>();
+        wrapper.orderByAsc("id");
         wrapper.last("LIMIT 1");
         return zhilianConfigMapper.selectOne(wrapper);
     }
@@ -49,37 +124,91 @@ public class ZhilianService {
             log.warn("zhilian_config 表为空，使用默认空配置");
             config.setKeywords(new ArrayList<>());
             config.setCityCode("0");
+            config.setCityName("");
             config.setSalary("0");
+            config.setEnableAI(false);
             return config;
         }
 
-        // 关键词解析：支持逗号或括号列表
         config.setKeywords(parseListString(entity.getKeywords()));
 
-        // 城市：中文名映射到代码；缺省或“不限”映射为 0
-        String city = safeTrim(entity.getCityCode());
-        if (city == null || city.isEmpty() || "不限".equals(city)) {
-            config.setCityCode("0");
-        } else if (city.chars().allMatch(Character::isDigit)) {
-            config.setCityCode(city);
-        } else {
-            String code = getCodeByTypeAndName("city", city);
-            if (code == null) {
-                log.warn("智联配置中的城市 {} 未在 zhilian_option 表中找到，回退为 0", city);
-                config.setCityCode("0");
-            } else {
-                config.setCityCode(code);
-            }
-        }
+        String rawCity = safeTrim(entity.getCityCode());
+        String cityCode = resolveCityCode(rawCity);
+        String cityName = resolveCityName(rawCity, cityCode);
+        config.setCityCode(cityCode);
+        config.setCityName(cityName);
 
-        // 薪资：缺省或“不限”映射为 0，其它保持原值
         String salary = safeTrim(entity.getSalary());
-        if (salary == null || salary.isEmpty() || "不限".equals(salary)) {
-            config.setSalary("0");
-        } else {
-            config.setSalary(salary);
-        }
+        config.setSalary(salary == null || salary.isEmpty() || "不限".equals(salary) ? "0" : salary);
+
+        config.setExperience(entity.getExperience());
+        config.setDegree(entity.getDegree());
+        config.setIndustry(entity.getIndustry());
+        config.setScale(entity.getScale());
+        config.setExpectedSalary(entity.getExpectedSalary());
+        config.setBlackCompanies(entity.getBlackCompanies());
+        config.setBlackRecruiters(entity.getBlackRecruiters());
+        config.setBlackJobs(entity.getBlackJobs());
+        config.setSayHi(entity.getSayHi());
+        config.setEnableAI(Boolean.TRUE.equals(entity.getEnableAI()));
         return config;
+    }
+
+    /** 城市编码解析顺序：数据库选项 -> 内置编码表 -> 纯数字编码 -> 回退 0 */
+    public String resolveCityCode(String rawCity) {
+        String city = safeTrim(rawCity);
+        if (city == null || city.isEmpty()) return "0";
+        String normalized = normalizeCityName(city);
+        if (normalized.isEmpty() || "不限".equals(normalized) || "全国".equals(normalized) || "0".equals(normalized)) {
+            return "0";
+        }
+        String dbCode = null;
+        try {
+            dbCode = getCodeByTypeAndName("city", city);
+            if (dbCode == null || dbCode.isBlank()) {
+                dbCode = getCodeByTypeAndName("city", normalized);
+            }
+        } catch (Exception e) {
+            log.debug("查询 zhilian_option 城市编码失败，使用内置表兜底: {}", e.getMessage());
+        }
+        if (dbCode != null && !dbCode.isBlank()) return dbCode.trim();
+        String builtin = getBuiltinCityCode(normalized);
+        if (builtin != null) return builtin;
+        if (city.chars().allMatch(Character::isDigit)) return city;
+        log.warn("智联配置中的城市 {} 未找到编码，回退为 0，并保留城市名做本地过滤", city);
+        return "0";
+    }
+
+    private String resolveCityName(String rawCity, String cityCode) {
+        String city = safeTrim(rawCity);
+        if (city == null || city.isEmpty()) return "";
+        if (city.chars().allMatch(Character::isDigit)) {
+            try {
+                String name = getNameByTypeAndCode("city", city);
+                if (name != null && !name.isBlank()) return normalizeCityName(name);
+            } catch (Exception ignored) {}
+            for (Map.Entry<String, String> en : BUILTIN_CITY_CODES.entrySet()) {
+                if (en.getValue().equals(city) && !"0".equals(city)) return en.getKey();
+            }
+            return "";
+        }
+        String normalized = normalizeCityName(city);
+        if ("不限".equals(normalized) || "全国".equals(normalized) || "0".equals(normalized)) return "";
+        return normalized;
+    }
+
+    /** 根据城市编码获取中文名（供 Worker 本地城市过滤使用） */
+    public String resolveCityNameByCode(String cityCode) {
+        if (cityCode == null || cityCode.isBlank() || "0".equals(cityCode.trim())) return "";
+        String code = cityCode.trim();
+        try {
+            String name = getNameByTypeAndCode("city", code);
+            if (name != null && !name.isBlank()) return normalizeCityName(name);
+        } catch (Exception ignored) {}
+        for (Map.Entry<String, String> en : BUILTIN_CITY_CODES.entrySet()) {
+            if (en.getValue().equals(code)) return en.getKey();
+        }
+        return "";
     }
 
     public List<String> parseListString(String raw) {
@@ -112,6 +241,7 @@ public class ZhilianService {
     public ZhilianConfigEntity updateConfig(ZhilianConfigEntity config) {
         if (config == null) return null;
         if (config.getId() != null) {
+            config.setUpdatedAt(LocalDateTime.now());
             zhilianConfigMapper.updateById(config);
             return zhilianConfigMapper.selectById(config.getId());
         }
@@ -119,31 +249,40 @@ public class ZhilianService {
     }
 
     /**
-     * 保存或选择性更新第一条记录（仅覆盖非空字段）
+     * 保存或选择性更新第一条记录（仅覆盖非 null 字段；空字符串会正常写入用于清空文本配置）
      */
     public ZhilianConfigEntity saveOrUpdateFirstSelective(ZhilianConfigEntity incoming) {
+        if (incoming == null) return null;
         ZhilianConfigEntity first = getFirstConfig();
-        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now();
         if (first == null) {
-            ZhilianConfigEntity toInsert = new ZhilianConfigEntity();
-            toInsert.setKeywords(incoming.getKeywords());
-            toInsert.setCityCode(incoming.getCityCode());
-            toInsert.setSalary(incoming.getSalary());
-            toInsert.setCreatedAt(now);
-            toInsert.setUpdatedAt(now);
-            zhilianConfigMapper.insert(toInsert);
-            return getFirstConfig();
-        } else {
-            ZhilianConfigEntity toUpdate = new ZhilianConfigEntity();
-            toUpdate.setId(first.getId());
-            if (incoming.getKeywords() != null) toUpdate.setKeywords(incoming.getKeywords());
-            if (incoming.getCityCode() != null) toUpdate.setCityCode(incoming.getCityCode());
-            if (incoming.getSalary() != null) toUpdate.setSalary(incoming.getSalary());
-            toUpdate.setCreatedAt(first.getCreatedAt());
-            toUpdate.setUpdatedAt(now);
-            zhilianConfigMapper.updateById(toUpdate);
-            return zhilianConfigMapper.selectById(first.getId());
+            incoming.setId(null);
+            if (incoming.getCreatedAt() == null) incoming.setCreatedAt(now);
+            incoming.setUpdatedAt(now);
+            zhilianConfigMapper.insert(incoming);
+            ZhilianConfigEntity reloaded = getFirstConfig();
+            return reloaded != null ? reloaded : incoming;
         }
+        mergeNonNullConfigFields(first, incoming);
+        first.setUpdatedAt(now);
+        zhilianConfigMapper.updateById(first);
+        return first;
+    }
+
+    private void mergeNonNullConfigFields(ZhilianConfigEntity target, ZhilianConfigEntity source) {
+        if (source.getKeywords() != null) target.setKeywords(source.getKeywords());
+        if (source.getCityCode() != null) target.setCityCode(source.getCityCode());
+        if (source.getSalary() != null) target.setSalary(source.getSalary());
+        if (source.getExperience() != null) target.setExperience(source.getExperience());
+        if (source.getDegree() != null) target.setDegree(source.getDegree());
+        if (source.getIndustry() != null) target.setIndustry(source.getIndustry());
+        if (source.getScale() != null) target.setScale(source.getScale());
+        if (source.getExpectedSalary() != null) target.setExpectedSalary(source.getExpectedSalary());
+        if (source.getBlackCompanies() != null) target.setBlackCompanies(source.getBlackCompanies());
+        if (source.getBlackRecruiters() != null) target.setBlackRecruiters(source.getBlackRecruiters());
+        if (source.getBlackJobs() != null) target.setBlackJobs(source.getBlackJobs());
+        if (source.getSayHi() != null) target.setSayHi(source.getSayHi());
+        if (source.getEnableAI() != null) target.setEnableAI(source.getEnableAI());
     }
 
     // ========== Option 辅助 ==========
@@ -184,7 +323,8 @@ public class ZhilianService {
 
     @PostConstruct
     public void ensureZhilianDataTableExists() {
-        String createSql = "CREATE TABLE IF NOT EXISTS zhilian_data (" +
+        if (dataSource == null) return;
+        String createDataSql = "CREATE TABLE IF NOT EXISTS zhilian_data (" +
                 " id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 " job_id VARCHAR(64)," +
                 " job_title VARCHAR(200)," +
@@ -194,15 +334,109 @@ public class ZhilianService {
                 " experience VARCHAR(100)," +
                 " degree VARCHAR(100)," +
                 " company_name VARCHAR(200)," +
+                " industry VARCHAR(100)," +
+                " company_scale VARCHAR(100)," +
+                " hr_name VARCHAR(100)," +
+                " hr_title VARCHAR(100)," +
                 " delivery_status VARCHAR(20) DEFAULT '未投递'," +
                 " create_time DATETIME," +
                 " update_time DATETIME" +
                 ")";
+        String createConfigSql = "CREATE TABLE IF NOT EXISTS zhilian_config (" +
+                " id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                " keywords TEXT," +
+                " city_code VARCHAR(200)," +
+                " salary VARCHAR(50)," +
+                " experience TEXT," +
+                " degree TEXT," +
+                " industry TEXT," +
+                " scale TEXT," +
+                " expected_salary TEXT," +
+                " black_companies TEXT," +
+                " black_recruiters TEXT," +
+                " black_jobs TEXT," +
+                " say_hi TEXT," +
+                " enable_ai INTEGER DEFAULT 0," +
+                " created_at DATETIME DEFAULT CURRENT_TIMESTAMP," +
+                " updated_at DATETIME DEFAULT CURRENT_TIMESTAMP" +
+                ")";
+        String createOptionSql = "CREATE TABLE IF NOT EXISTS zhilian_option (" +
+                " id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                " type VARCHAR(50)," +
+                " name VARCHAR(100)," +
+                " code VARCHAR(100)," +
+                " sort_order INTEGER," +
+                " created_at DATETIME," +
+                " updated_at DATETIME" +
+                ")";
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(createSql);
-            log.info("确保 zhilian_data 表已存在");
+            stmt.execute(createConfigSql);
+            stmt.execute(createDataSql);
+            stmt.execute(createOptionSql);
+
+            // 兼容旧库：逐列补齐 zhilian_config 字段，已存在则忽略异常
+            String[] configTextColumns = {
+                    "experience", "degree", "industry", "scale", "expected_salary",
+                    "black_companies", "black_recruiters", "black_jobs", "say_hi"
+            };
+            for (String column : configTextColumns) {
+                try {
+                    stmt.execute("ALTER TABLE zhilian_config ADD COLUMN " + column + " TEXT");
+                } catch (Exception ignored) {}
+            }
+            try {
+                stmt.execute("ALTER TABLE zhilian_config ADD COLUMN enable_ai INTEGER DEFAULT 0");
+            } catch (Exception ignored) {}
+
+            // 兼容旧库：逐列补齐 zhilian_data 采集字段
+            String[] dataTextColumns = {"industry", "company_scale", "hr_name", "hr_title"};
+            for (String column : dataTextColumns) {
+                try {
+                    stmt.execute("ALTER TABLE zhilian_data ADD COLUMN " + column + " TEXT");
+                } catch (Exception ignored) {}
+            }
+
+            seedCityOptions(conn);
+            log.info("确保智联数据表、配置表扩展字段与城市选项已就绪");
         } catch (Exception e) {
-            log.warn("创建 zhilian_data 表失败: {}", e.getMessage());
+            log.warn("初始化智联数据表失败: {}", e.getMessage());
+        }
+    }
+
+    /** 仅补全缺失的内置城市选项，不覆盖已有记录 */
+    public void seedCityOptions(Connection conn) {
+        if (conn == null) return;
+        String checkSql = "SELECT COUNT(*) FROM zhilian_option WHERE type = 'city' AND (name = ? OR code = ?)";
+        String insertSql = "INSERT INTO zhilian_option (type, name, code, sort_order, created_at, updated_at) " +
+                "VALUES ('city', ?, ?, ?, ?, ?)";
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        int inserted = 0;
+        try (PreparedStatement checkPs = conn.prepareStatement(checkSql);
+             PreparedStatement insertPs = conn.prepareStatement(insertSql)) {
+            int sort = 0;
+            for (Map.Entry<String, String> entry : BUILTIN_CITY_CODES.entrySet()) {
+                sort++;
+                String name = entry.getKey();
+                String code = entry.getValue();
+                if ("不限".equals(name)) continue; // 数据库已有「不限」=0 时不重复插同名占位
+                checkPs.setString(1, name);
+                checkPs.setString(2, code);
+                try (ResultSet rs = checkPs.executeQuery()) {
+                    if (rs.next() && rs.getInt(1) > 0) continue;
+                }
+                insertPs.setString(1, name);
+                insertPs.setString(2, code);
+                insertPs.setInt(3, sort);
+                insertPs.setTimestamp(4, now);
+                insertPs.setTimestamp(5, now);
+                insertPs.executeUpdate();
+                inserted++;
+            }
+            if (inserted > 0) {
+                log.info("已补全智联城市编码选项 {} 条", inserted);
+            }
+        } catch (Exception e) {
+            log.warn("补全智联城市编码选项失败: {}", e.getMessage());
         }
     }
 
@@ -232,26 +466,76 @@ public class ZhilianService {
     }
 
     public void markDeliveredByJobId(String jobId) {
-        if (jobId == null || jobId.trim().isEmpty()) return;
-        ZhilianJobDataEntity upd = new ZhilianJobDataEntity();
-        upd.setDeliveryStatus("已投递");
-        upd.setUpdateTime(LocalDateTime.now());
-        com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<ZhilianJobDataEntity> uw =
-                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<>();
-        uw.eq("job_id", jobId);
-        zhilianJobDataMapper.update(upd, uw);
+        updateStatusByJobId(jobId, "已投递");
     }
 
     public void markDeliveredByTitleAndCompany(String jobTitle, String companyName) {
+        updateStatusByTitleAndCompany(jobTitle, companyName, "已投递");
+    }
+
+    public void markFilteredByJobId(String jobId) {
+        updateStatusByJobId(jobId, "已过滤");
+    }
+
+    public void markFilteredByTitleAndCompany(String jobTitle, String companyName) {
+        updateStatusByTitleAndCompany(jobTitle, companyName, "已过滤");
+    }
+
+    public void markFailedByJobId(String jobId) {
+        updateStatusByJobId(jobId, "投递失败");
+    }
+
+    public void markFailedByTitleAndCompany(String jobTitle, String companyName) {
+        updateStatusByTitleAndCompany(jobTitle, companyName, "投递失败");
+    }
+
+    /** 根据 job_id 判断是否已投递（delivery_status = 已投递） */
+    public boolean isDeliveredByJobId(String jobId) {
+        if (jobId == null || jobId.trim().isEmpty() || zhilianJobDataMapper == null) return false;
+        try {
+            QueryWrapper<ZhilianJobDataEntity> w = new QueryWrapper<>();
+            w.eq("job_id", jobId.trim()).last("LIMIT 1");
+            ZhilianJobDataEntity entity = zhilianJobDataMapper.selectOne(w);
+            return entity != null && "已投递".equals(entity.getDeliveryStatus());
+        } catch (Exception e) {
+            log.warn("查询智联投递状态失败 jobId={}: {}", jobId, e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean isDeliveredByTitleAndCompany(String jobTitle, String companyName) {
+        if (jobTitle == null || companyName == null || zhilianJobDataMapper == null) return false;
+        try {
+            QueryWrapper<ZhilianJobDataEntity> w = new QueryWrapper<>();
+            w.eq("job_title", jobTitle).eq("company_name", companyName).last("LIMIT 1");
+            ZhilianJobDataEntity entity = zhilianJobDataMapper.selectOne(w);
+            return entity != null && "已投递".equals(entity.getDeliveryStatus());
+        } catch (Exception e) {
+            log.warn("查询智联投递状态失败 title={}: {}", jobTitle, e.getMessage());
+            return false;
+        }
+    }
+
+    private void updateStatusByJobId(String jobId, String status) {
+        if (jobId == null || jobId.trim().isEmpty()) return;
+        ZhilianJobDataEntity upd = new ZhilianJobDataEntity();
+        upd.setDeliveryStatus(status);
+        upd.setUpdateTime(LocalDateTime.now());
+        UpdateWrapper<ZhilianJobDataEntity> uw = new UpdateWrapper<>();
+        uw.eq("job_id", jobId.trim());
+        zhilianJobDataMapper.update(upd, uw);
+    }
+
+    private void updateStatusByTitleAndCompany(String jobTitle, String companyName, String status) {
         if (jobTitle == null || companyName == null) return;
         ZhilianJobDataEntity upd = new ZhilianJobDataEntity();
-        upd.setDeliveryStatus("已投递");
+        upd.setDeliveryStatus(status);
         upd.setUpdateTime(LocalDateTime.now());
-        com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<ZhilianJobDataEntity> uw =
-                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<>();
+        UpdateWrapper<ZhilianJobDataEntity> uw = new UpdateWrapper<>();
         uw.eq("job_title", jobTitle).eq("company_name", companyName);
         zhilianJobDataMapper.update(upd, uw);
     }
+
 
     // ==================== 投递分析（Dashboard）与列表 ====================
 
@@ -264,48 +548,103 @@ public class ZhilianService {
         public Long annualTotal;  // 年包（单位：元）
     }
 
-    /** 解析薪资字符串，支持示例：20-40K、35-65K·16薪、30K·15薪、面议（返回null） */
+    /**
+     * 解析薪资字符串为月薪 K 区间与中位数。
+     * 支持：10-20K、10k-20k、1万-1.5万、1-1.5万/月、8千-1.2万、15-25K·14薪、
+     * 200元/天、15-25万/年、10000-20000元/月、30K·15薪 等；面议/无法解析返回 null。
+     */
     public static SalaryInfo parseSalary(String salary) {
-        if (salary == null) return null;
-        String s = salary.trim();
-        if (s.isEmpty()) return null;
-        if (s.contains("面议")) return null;
-        s = s.replace(" ", "");
-
-        Integer months = 12;
-        java.util.regex.Matcher mMonths = java.util.regex.Pattern.compile("[·\\.\\-]?([0-9]+)薪").matcher(s);
+        double[] range = parseMonthlySalaryKRange(salary);
+        if (range == null) return null;
+        int months = 12;
+        java.util.regex.Matcher mMonths = java.util.regex.Pattern.compile("([0-9]{1,2})\\s*薪").matcher(salary);
         if (mMonths.find()) {
-            try { months = Integer.parseInt(mMonths.group(1)); } catch (Exception ignore) {}
-            s = s.substring(0, mMonths.start());
+            try {
+                int parsed = Integer.parseInt(mMonths.group(1));
+                if (parsed > 0) months = parsed;
+            } catch (Exception ignored) {}
         }
-
-        Integer minK = null, maxK = null;
-        java.util.regex.Matcher mRange = java.util.regex.Pattern.compile("^(\\d+)-(\\d+)[Kk]$").matcher(s);
-        java.util.regex.Matcher mSingle = java.util.regex.Pattern.compile("^(\\d+)[Kk]$").matcher(s);
-        if (mRange.find()) {
-            try { minK = Integer.parseInt(mRange.group(1)); maxK = Integer.parseInt(mRange.group(2)); } catch (Exception ignore) {}
-        } else if (mSingle.find()) {
-            try { minK = Integer.parseInt(mSingle.group(1)); maxK = minK; } catch (Exception ignore) {}
-        } else {
-            String cleaned = s.replaceAll("[^0-9Kk\\-]", "");
-            mRange = java.util.regex.Pattern.compile("^(\\d+)-(\\d+)[Kk]$").matcher(cleaned);
-            mSingle = java.util.regex.Pattern.compile("^(\\d+)[Kk]$").matcher(cleaned);
-            if (mRange.find()) {
-                try { minK = Integer.parseInt(mRange.group(1)); maxK = Integer.parseInt(mRange.group(2)); } catch (Exception ignore) {}
-            } else if (mSingle.find()) {
-                try { minK = Integer.parseInt(mSingle.group(1)); maxK = minK; } catch (Exception ignore) {}
-            }
-        }
-
-        if (minK == null || maxK == null) return null;
-
+        double minKExact = range[0];
+        double maxKExact = range[1];
         SalaryInfo info = new SalaryInfo();
-        info.minK = minK;
-        info.maxK = maxK;
-        info.months = months != null ? months : 12;
-        info.medianK = (minK + maxK) / 2.0;
+        info.minK = (int) Math.round(minKExact);
+        info.maxK = (int) Math.round(maxKExact);
+        info.months = months;
+        info.medianK = Math.round(((minKExact + maxKExact) / 2.0) * 100.0) / 100.0;
         info.annualTotal = Math.round(info.medianK * 1000 * info.months);
         return info;
+    }
+
+    /** 解析岗位薪资为 K/月 闭区间 [minK, maxK]，供分析与过滤器复用 */
+    public static double[] parseMonthlySalaryKRange(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty() || s.contains("面议")) return null;
+        s = s.replaceAll("[\\s\\u3000]+", "")
+                .replace('－', '-')
+                .replace('—', '-')
+                .replace('–', '-')
+                .replace('～', '~')
+                .replace('~', '-')
+                .replace("至", "-")
+                .replace("到", "-")
+                .replaceAll("[0-9]{1,2}薪", "");
+
+        String lower = s.toLowerCase(Locale.ROOT);
+        boolean perDay = lower.contains("/天") || lower.contains("/日") || lower.contains("每天");
+        boolean perYear = lower.contains("/年") || lower.contains("年薪") || lower.contains("每年");
+        boolean hasWan = s.contains("万");
+        boolean hasQian = s.contains("千");
+        boolean hasK = lower.contains("k");
+        boolean hasYuan = s.contains("元");
+
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("(\\d+(?:\\.\\d+)?)(万|千|[kK]|元)?").matcher(s);
+        List<Double> values = new ArrayList<>();
+        List<String> units = new ArrayList<>();
+        while (matcher.find() && values.size() < 2) {
+            try {
+                values.add(Double.parseDouble(matcher.group(1)));
+                units.add(matcher.group(2));
+            } catch (Exception ignored) {}
+        }
+        if (values.isEmpty()) return null;
+        double v1 = values.get(0);
+        double v2 = values.size() >= 2 ? values.get(1) : v1;
+        String u1 = units.get(0);
+        String u2 = units.size() >= 2 ? units.get(1) : null;
+
+        double minK = convertEndpointToMonthlyK(v1, u1, perDay, perYear, hasWan, hasQian, hasK, hasYuan);
+        double maxK = convertEndpointToMonthlyK(v2, u2, perDay, perYear, hasWan, hasQian, hasK, hasYuan);
+        if (minK < 0 || maxK < 0 || Double.isNaN(minK) || Double.isNaN(maxK)) return null;
+        if (minK > maxK) {
+            double tmp = minK;
+            minK = maxK;
+            maxK = tmp;
+        }
+        return new double[]{minK, maxK};
+    }
+
+    private static double convertEndpointToMonthlyK(double value, String unit, boolean perDay, boolean perYear,
+                                                    boolean hasWan, boolean hasQian, boolean hasK, boolean hasYuan) {
+        if ("万".equals(unit)) {
+            return perYear ? value * 10.0 / 12.0 : value * 10.0;
+        }
+        if ("千".equals(unit) || (unit != null && unit.equalsIgnoreCase("k"))) {
+            return perYear ? value / 12.0 : value;
+        }
+        if ("元".equals(unit) || (unit == null && (perDay || hasYuan))) {
+            if (perDay) return value * 21.75 / 1000.0;
+            if (perYear) return value / 12.0 / 1000.0;
+            return value / 1000.0;
+        }
+        // 无单独单位时：区间共享右侧单位（如 1-1.5万、8-12千）
+        double factor;
+        if (hasWan) factor = 10.0;
+        else if (hasQian || hasK) factor = 1.0;
+        else if (hasYuan || value > 200) factor = 1.0 / 1000.0;
+        else factor = 1.0;
+        return perYear ? value * factor / 12.0 : value * factor;
     }
 
     /** KPI 指标 */
@@ -550,7 +889,7 @@ public class ZhilianService {
         }
 
         int total = filtered.size();
-        int from = Math.max(0, (page - 1) * size);
+        int from = Math.min(total, Math.max(0, (page - 1) * size));
         int to = Math.min(total, from + size);
 
         PagedResult pr = new PagedResult();

@@ -8,56 +8,66 @@ export type SalaryInfo = {
 }
 
 /**
- * 解析薪资字符串：如 "20-40K", "35-65K·16薪", "30K·15薪"；包含 "面议" 则返回 undefined
+ * 解析薪资字符串为月薪 K 区间与中位数（与后端 ZhilianService.parseSalary 口径一致）。
+ * 支持：20-40K、10k-20k、1万-1.5万、1-1.5万/月、8千-1.2万、35-65K·16薪、
+ * 200元/天、15-25万/年、10000-20000元/月 等；包含「面议」或无法解析时返回 undefined。
  */
 export function parseSalary(raw?: string): SalaryInfo | undefined {
   if (!raw) return undefined
-  let s = raw.trim()
-  if (!s || s.includes("面议")) return undefined
-  s = s.replace(/\s+/g, "")
+  const original = raw.trim()
+  if (!original || original.includes('面议')) return undefined
 
-  let months = 12
-  const monthsMatch = s.match(/([0-9]+)薪/)
-  if (monthsMatch) {
-    months = Number(monthsMatch[1]) || 12
-    // 去掉薪资后缀以便解析区间
-    s = s.slice(0, s.indexOf(monthsMatch[0]))
-    // 某些源数据在 K 后还有多余符号（如 "30-60K-"），此处截断到最后的 K
-    const kIndex = Math.max(s.lastIndexOf("K"), s.lastIndexOf("k"))
-    if (kIndex >= 0) s = s.slice(0, kIndex + 1)
-  }
+  let s = original
+    .replace(/[\s　]+/g, '')
+    .replace(/[－—–]/g, '-')
+    .replace(/[～~]/g, '-')
+    .replace(/至|到/g, '-')
+    .replace(/[0-9]{1,2}薪/g, '')
+  const lower = s.toLowerCase()
+  if (!s || !/\d/.test(s)) return undefined
 
-  let minK: number | undefined
-  let maxK: number | undefined
+  const monthsMatch = original.match(/([0-9]{1,2})\s*薪/)
+  const months = monthsMatch && Number(monthsMatch[1]) > 0 ? Number(monthsMatch[1]) : 12
 
-  const range = s.match(/^(\d+)-(\d+)[Kk]$/)
-  const single = s.match(/^(\d+)[Kk]$/)
-  if (range) {
-    minK = Number(range[1])
-    maxK = Number(range[2])
-  } else if (single) {
-    minK = Number(single[1])
-    maxK = minK
-  } else {
-    // 宽松解析：仅保留数字、K 与连字符
-    const cleaned = s.replace(/[^0-9Kk\-]/g, "")
-    const r2 = cleaned.match(/^(\d+)-(\d+)[Kk]$/)
-    const s2 = cleaned.match(/^(\d+)[Kk]$/)
-    if (r2) {
-      minK = Number(r2[1])
-      maxK = Number(r2[2])
-    } else if (s2) {
-      minK = Number(s2[1])
-      maxK = minK
+  const perDay = lower.includes('/天') || lower.includes('/日') || lower.includes('每天')
+  const perYear = lower.includes('/年') || lower.includes('年薪') || lower.includes('每年')
+  const hasWan = s.includes('万')
+  const hasQian = s.includes('千')
+  const hasK = lower.includes('k')
+  const hasYuan = s.includes('元')
+
+  const endpointToK = (value: number, unit?: string): number => {
+    if (unit === '万') return perYear ? (value * 10) / 12 : value * 10
+    if (unit === '千' || (unit && unit.toLowerCase() === 'k')) return perYear ? value / 12 : value
+    if (unit === '元' || (!unit && (perDay || hasYuan))) {
+      if (perDay) return (value * 21.75) / 1000
+      if (perYear) return value / 12 / 1000
+      return value / 1000
     }
+    let factor = 1
+    if (hasWan) factor = 10
+    else if (hasQian || hasK) factor = 1
+    else if (hasYuan || value > 200) factor = 1 / 1000
+    return perYear ? (value * factor) / 12 : value * factor
   }
 
-  if (minK == null || maxK == null) return undefined
+  const matches = [...s.matchAll(/(\d+(?:\.\d+)?)(万|千|[kK]|元)?/g)].slice(0, 2)
+  if (!matches.length) return undefined
+  const v1 = Number(matches[0][1])
+  const v2 = matches.length > 1 ? Number(matches[1][1]) : v1
+  let minKExact = endpointToK(v1, matches[0][2])
+  let maxKExact = endpointToK(v2, matches[1] ? matches[1][2] : undefined)
+  if (minKExact > maxKExact) {
+    const tmp = minKExact
+    minKExact = maxKExact
+    maxKExact = tmp
+  }
 
-  const medianK = (minK + maxK) / 2
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const medianK = round2((minKExact + maxKExact) / 2)
   return {
-    minK,
-    maxK,
+    minK: round2(minKExact),
+    maxK: round2(maxKExact),
     months,
     medianK,
     annualTotal: Math.round(medianK * 1000 * months),

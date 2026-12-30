@@ -5,17 +5,22 @@ import com.goodjob.application.entity.CookieEntity;
 import com.goodjob.application.entity.ZhilianConfigEntity;
 import com.goodjob.application.service.CookieService;
 import com.goodjob.application.service.ZhilianService;
+import com.goodjob.worker.dto.JobProgressMessage;
 import com.goodjob.worker.manager.PlaywrightManager;
 import com.goodjob.worker.service.ZhilianJobService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 /**
@@ -39,6 +44,45 @@ public class ZhilianController {
 
     @Autowired
     private ZhilianJobService zhilianJobService;
+
+    /** 智联投递进度 SSE 订阅列表 */
+    private final List<SseEmitter> progressEmitters = new CopyOnWriteArrayList<>();
+
+    /** 订阅智联投递实时进度与错误/警告提示（SSE） */
+    @GetMapping(value = "/progress", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamProgress() {
+        SseEmitter emitter = new SseEmitter(0L);
+        progressEmitters.add(emitter);
+        emitter.onCompletion(() -> progressEmitters.remove(emitter));
+        emitter.onTimeout(() -> progressEmitters.remove(emitter));
+        emitter.onError(e -> progressEmitters.remove(emitter));
+        try {
+            emitter.send(SseEmitter.event().name("connected").data(Map.of(
+                    "platform", "zhilian",
+                    "isRunning", zhilianJobService != null && zhilianJobService.isRunning()
+            )));
+            emitter.send(SseEmitter.event().comment("ping"));
+        } catch (Exception e) {
+            progressEmitters.remove(emitter);
+        }
+        return emitter;
+    }
+
+    /** 向所有已订阅端推送进度；连接已断开时静默移除，避免刷堆栈 */
+    private void broadcastProgress(JobProgressMessage progressMessage) {
+        if (progressMessage == null || progressEmitters.isEmpty()) return;
+        for (SseEmitter emitter : progressEmitters) {
+            try {
+                emitter.send(SseEmitter.event().name("progress").data(progressMessage));
+            } catch (IOException | IllegalStateException e) {
+                progressEmitters.remove(emitter);
+                log.debug("智联进度SSE连接已断开，移除订阅端: {}", e.getMessage());
+            } catch (Exception e) {
+                progressEmitters.remove(emitter);
+                log.debug("智联进度SSE推送失败，移除订阅端: {}", e.getMessage());
+            }
+        }
+    }
 
     // ==================== 配置管理相关接口 ====================
 
@@ -291,11 +335,17 @@ public class ZhilianController {
                 return ResponseEntity.badRequest().body(response);
             }
 
-            // 异步启动新任务
+            // 异步启动新任务并广播 SSE 进度
             CompletableFuture.runAsync(() -> {
-                zhilianJobService.executeDelivery(progressMessage -> {
-                    log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
-                });
+                try {
+                    zhilianJobService.executeDelivery(progressMessage -> {
+                        log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
+                        broadcastProgress(progressMessage);
+                    });
+                } catch (Exception ex) {
+                    log.error("智联投递任务异步执行异常", ex);
+                    broadcastProgress(JobProgressMessage.error("zhilian", "任务异常终止: " + ex.getMessage()));
+                }
             });
 
             response.put("success", true);
@@ -323,25 +373,20 @@ public class ZhilianController {
         Map<String, Object> response = new HashMap<>();
 
         try {
-            if (!zhilianJobService.isRunning()) {
-                response.put("success", false);
-                response.put("message", "没有正在运行的智联招聘任务");
-                return ResponseEntity.badRequest().body(response);
-            }
-
+            boolean wasRunning = zhilianJobService.isRunning();
             zhilianJobService.stopDelivery();
 
             response.put("success", true);
-            response.put("message", "智联招聘任务停止请求已发送");
-
-            log.info("通过API停止智联招聘任务");
+            response.put("isRunning", false);
+            response.put("message", wasRunning ? "智联招聘任务停止请求已发送" : "没有正在运行的智联招聘任务，状态已同步");
+            log.info("通过API停止智联招聘任务（wasRunning={}）", wasRunning);
             return ResponseEntity.ok(response);
-
         } catch (Exception e) {
             log.error("停止智联招聘任务失败", e);
             response.put("success", false);
+            response.put("isRunning", false);
             response.put("message", "停止智联招聘任务失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(response);
+            return ResponseEntity.ok(response);
         }
     }
 

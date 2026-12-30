@@ -30,55 +30,62 @@ public class ZhilianJobService implements JobPlatformService {
     private final ObjectProvider<ZhiLian> zhilianProvider;
     private final ConfigService configService;
 
-    // 任务运行状态
     private volatile boolean isRunning = false;
-    // 停止标志
     private volatile boolean shouldStop = false;
 
     @Override
     public void executeDelivery(Consumer<JobProgressMessage> progressCallback) {
+        Consumer<JobProgressMessage> callback = progressCallback != null ? progressCallback : message -> {};
         if (isRunning) {
-            progressCallback.accept(JobProgressMessage.warning(PLATFORM, "任务已在运行中"));
+            callback.accept(JobProgressMessage.warning(PLATFORM, "任务已在运行中"));
             return;
         }
 
+        boolean monitoringPaused = false;
         try {
-            // 浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
-            progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
+            callback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
             playwrightManager.ensureReady();
 
-            // 获取智联招聘页面实例
             Page page = playwrightManager.getZhilianPage();
             if (page == null) {
-                progressCallback.accept(JobProgressMessage.error(PLATFORM, "智联招聘页面未初始化"));
+                callback.accept(JobProgressMessage.error(PLATFORM, "智联招聘页面未初始化"));
                 return;
             }
-
-            // 检查是否已登录
             if (!playwrightManager.isLoggedIn(PLATFORM)) {
-                progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录智联招聘"));
+                callback.accept(JobProgressMessage.error(PLATFORM, "请先登录智联招聘"));
                 return;
             }
 
-            // 通过校验后再标记运行
             isRunning = true;
             shouldStop = false;
-
-            // 暂停后台登录监控，避免与投递流程并发访问同一Page
             playwrightManager.pauseZhilianMonitoring();
+            monitoringPaused = true;
 
-            // 加载配置（统一从 zhilian_config 专表读取）
             ZhilianConfig config = configService.getZhilianConfig();
-            progressCallback.accept(JobProgressMessage.info(PLATFORM, "配置加载成功"));
+            callback.accept(JobProgressMessage.info(PLATFORM, "配置加载成功"));
+            callback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
 
-            progressCallback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
+            ZhiLian.ProgressCallback zhilianCallback = new ZhiLian.ProgressCallback() {
+                @Override
+                public void accept(String message, Integer current, Integer total) {
+                    if (current != null && total != null) {
+                        callback.accept(JobProgressMessage.progress(PLATFORM, message, current, total));
+                    } else {
+                        callback.accept(JobProgressMessage.info(PLATFORM, message));
+                    }
+                }
 
-            // 创建ZhiLian实例并执行投递
-            ZhiLian.ProgressCallback zhilianCallback = (message, current, total) -> {
-                if (current != null && total != null) {
-                    progressCallback.accept(JobProgressMessage.progress(PLATFORM, message, current, total));
-                } else {
-                    progressCallback.accept(JobProgressMessage.info(PLATFORM, message));
+                @Override
+                public void accept(String type, String message, Integer current, Integer total) {
+                    String safeType = type == null ? "info" : type;
+                    switch (safeType) {
+                        case "warning" -> callback.accept(JobProgressMessage.warning(PLATFORM, message));
+                        case "error" -> callback.accept(JobProgressMessage.error(PLATFORM, message));
+                        case "success" -> callback.accept(JobProgressMessage.success(PLATFORM, message));
+                        case "progress" -> callback.accept(JobProgressMessage.progress(PLATFORM, message,
+                                current == null ? 0 : current, total == null ? 0 : total));
+                        default -> accept(message, current, total);
+                    }
                 }
             };
 
@@ -87,41 +94,41 @@ public class ZhilianJobService implements JobPlatformService {
             zhilian.setConfig(config);
             zhilian.setProgressCallback(zhilianCallback);
             zhilian.setShouldStopCallback(this::shouldStop);
-            zhilian.prepare();
 
-            // 必须跑在 Playwright 专用线程上，否则会和后台登录监控并发操作同一条连接
-            int deliveredCount = playwrightManager.callOnPlaywright(zhilian::execute);
+            int deliveredCount = playwrightManager.callOnPlaywright(() -> {
+                zhilian.prepare();
+                return zhilian.execute();
+            });
 
-            // 被用户停止时不要误报“投递任务完成”，而是提示任务已停止
-            if (shouldStop) {
-                progressCallback.accept(JobProgressMessage.warning(PLATFORM, "投递任务已停止"));
+            if (zhilian.isLoginInvalid()) {
+                callback.accept(JobProgressMessage.error(PLATFORM, "智联招聘登录已失效，投递任务已终止，请重新登录"));
+            } else if (zhilian.isReachedDailyLimit()) {
+                callback.accept(JobProgressMessage.warning(PLATFORM, "今日智联投递已达上限，任务已停止"));
+            } else if (shouldStop) {
+                callback.accept(JobProgressMessage.warning(PLATFORM, "投递任务已停止"));
             } else {
-                progressCallback.accept(JobProgressMessage.success(PLATFORM,
-                    String.format("投递任务完成，共投递%d个职位", deliveredCount)));
+                callback.accept(JobProgressMessage.success(PLATFORM,
+                        String.format("投递任务完成，共投递%d个职位", deliveredCount)));
             }
         } catch (Exception e) {
             log.error("智联招聘投递任务执行失败", e);
-            progressCallback.accept(JobProgressMessage.error(PLATFORM, "投递失败: " + e.getMessage()));
+            callback.accept(JobProgressMessage.error(PLATFORM, "投递失败: " + e.getMessage()));
         } finally {
             isRunning = false;
             shouldStop = false;
-            // 恢复后台登录监控
-            try {
-                playwrightManager.resumeZhilianMonitoring();
-            } catch (Exception ignored) {}
+            if (monitoringPaused) {
+                try {
+                    playwrightManager.resumeZhilianMonitoring();
+                } catch (Exception ignored) {}
+            }
         }
     }
 
     @Override
     public void stopDelivery() {
-        // 只置停止标志，不在这里强行复位 isRunning / 清空 shouldStop。
-        // 之前有一个 8 秒 watchdog 会把 shouldStop 改回 false 并把 isRunning 置 false，
-        // 结果前端以为任务停了、后台线程却因为停止信号被抹掉继续无限跑。
-        // Worker 内部所有等待都已改成可中断休眠，会在检查点自行退出，再由 executeDelivery 的 finally 统一复位。
         log.info("收到停止智联招聘投递任务的请求（当前isRunning={}）", isRunning);
         shouldStop = true;
     }
-
 
     @Override
     public Map<String, Object> getStatus() {
@@ -143,12 +150,7 @@ public class ZhilianJobService implements JobPlatformService {
         return isRunning;
     }
 
-    /**
-     * 检查是否应该停止
-     */
     public boolean shouldStop() {
         return shouldStop;
     }
-
-    
 }

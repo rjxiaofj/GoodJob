@@ -47,6 +47,10 @@ type ZhilianJob = {
   location?: string
   experience?: string
   degree?: string
+  industry?: string
+  companyScale?: string
+  hrName?: string
+  hrTitle?: string
   deliveryStatus?: string
   jobLink?: string
   createTime?: string
@@ -355,6 +359,9 @@ export default function AnalysisContent({ showHeader = false }: { showHeader?: b
         "工作地点",
         "经验",
         "学历",
+        "行业",
+        "公司规模",
+        "HR",
         "投递状态",
         "链接",
         "创建时间",
@@ -366,6 +373,9 @@ export default function AnalysisContent({ showHeader = false }: { showHeader?: b
         it.location || "",
         it.experience || "",
         it.degree || "",
+        it.industry || "",
+        it.companyScale || "",
+        [it.hrName, it.hrTitle].filter(Boolean).join(" "),
         it.deliveryStatus || "",
         it.jobLink || "",
         formatDateOnly(it.createTime),
@@ -703,7 +713,7 @@ export default function AnalysisContent({ showHeader = false }: { showHeader?: b
         <CardContent>
           {/* 仅表格容器内部横向滚动，避免撑破整页 */}
           <div className="w-full overflow-x-auto">
-            <table className="w-full min-w-[960px] text-sm">
+            <table className="w-full min-w-[1180px] text-sm">
               <thead>
                 <tr className="bg-muted">
                   <th className="py-2 px-3 text-left">公司</th>
@@ -712,6 +722,8 @@ export default function AnalysisContent({ showHeader = false }: { showHeader?: b
                   <th className="py-2 px-3 text-left">地点</th>
                   <th className="py-2 px-3 text-left">经验</th>
                   <th className="py-2 px-3 text-left">学历</th>
+                  <th className="py-2 px-3 text-left">行业</th>
+                  <th className="py-2 px-3 text-left">规模</th>
                   <th className="py-2 px-3 text-left">投递状态</th>
                   <th className="py-2 px-3 text-left">链接</th>
                   <th className="py-2 px-3 text-left">创建时间</th>
@@ -719,13 +731,15 @@ export default function AnalysisContent({ showHeader = false }: { showHeader?: b
               </thead>
               <tbody>
                 {items.map((it, idx) => (
-                  <tr key={`${it.jobId}-${idx}`} className="border-t">
+                  <tr key={`${it.jobId || "no-id"}-${idx}`} className="border-t">
                     <td className="py-2 px-3 whitespace-nowrap">{it.companyName || ""}</td>
                     <td className="py-2 px-3 whitespace-nowrap">{it.jobTitle || ""}</td>
                     <td className="py-2 px-3 whitespace-nowrap">{it.salary || ""}</td>
                     <td className="py-2 px-3 whitespace-nowrap">{it.location || ""}</td>
                     <td className="py-2 px-3 whitespace-nowrap">{it.experience || ""}</td>
                     <td className="py-2 px-3 whitespace-nowrap">{it.degree || ""}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.industry || "-"}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{it.companyScale || "-"}</td>
                     <td className="py-2 px-3 whitespace-nowrap">
                       <span className={badgeClass("delivery", it.deliveryStatus)}>{it.deliveryStatus || ""}</span>
                     </td>

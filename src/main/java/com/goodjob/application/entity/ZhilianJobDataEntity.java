@@ -42,6 +42,18 @@ public class ZhilianJobDataEntity {
     @TableField("company_name")
     private String companyName;
 
+    @TableField("industry")
+    private String industry;
+
+    @TableField("company_scale")
+    private String companyScale;
+
+    @TableField("hr_name")
+    private String hrName;
+
+    @TableField("hr_title")
+    private String hrTitle;
+
     @TableField("delivery_status")
     private String deliveryStatus; // 未投递 / 已投递 / 已过滤 / 投递失败
 
